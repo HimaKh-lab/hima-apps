@@ -1,10 +1,10 @@
 {
   "app": "أذكار المسلم",
   "package": "com.hima.azkar",
-  "versionName": "2.2",
-  "versionCode": 4,
-  "latestVersionCode": 4,
-  "minVersionCode": 4,
-  "apkUrl": "https://github.com/HimaKh-lab/hima-apps/releases/download/azkar-v2.2/azkar-elmoslem-v2.2.apk",
-  "notes": "تحديث إجباري وبلاغات للمطوّر"
+  "versionName": "2.3",
+  "versionCode": 5,
+  "latestVersionCode": 5,
+  "minVersionCode": 5,
+  "apkUrl": "https://github.com/HimaKh-lab/hima-apps/releases/download/azkar-v2.3/azkar-elmoslem-v2.3.apk",
+  "notes": "إيقاف الأذان بزراير الصوت والباور ولمس الشاشة + إعدادات وقائمة جديدة + أذكار على الشاشة + سبحة بجوار القبلة"
 }
