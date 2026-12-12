@@ -1,0 +1,10 @@
+{
+  "app": "تطبيق الفيديوهات",
+  "package": "com.hima.videotube",
+  "versionName": "0.5",
+  "versionCode": 5,
+  "latestVersionCode": 5,
+  "minVersionCode": 5,
+  "apkUrl": "https://github.com/HimaKh-lab/hima-apps/releases/download/videos-v0.5/mushahada-tahmil-v0.5.apk",
+  "notes": "تحديث إجباري وبلاغات للمطوّر"
+}
