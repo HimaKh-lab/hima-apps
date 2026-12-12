@@ -1,0 +1,10 @@
+{
+  "app": "برنامج المتجر",
+  "package": "com.hima.matjar",
+  "versionName": "1.3",
+  "versionCode": 4,
+  "latestVersionCode": 4,
+  "minVersionCode": 4,
+  "apkUrl": "https://github.com/HimaKh-lab/hima-apps/releases/download/matjar-v1.3/barnameg-elmatjar-v1.3.apk",
+  "notes": "تحديث إجباري وبلاغات للمطوّر"
+}
