@@ -1,0 +1,10 @@
+{
+  "app": "دفتر الحسابات",
+  "package": "com.hima.hisabat",
+  "versionName": "1.9",
+  "versionCode": 10,
+  "latestVersionCode": 10,
+  "minVersionCode": 10,
+  "apkUrl": "https://github.com/HimaKh-lab/hima-apps/releases/download/daftar-v1.9/daftar-elhisabat-v1.9.apk",
+  "notes": "تحديث إجباري وبلاغات للمطوّر"
+}
