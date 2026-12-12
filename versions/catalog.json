@@ -1,0 +1,10 @@
+{
+  "app": "كتالوج المنتجات",
+  "package": "com.hima.catalog",
+  "versionName": "1.3",
+  "versionCode": 4,
+  "latestVersionCode": 4,
+  "minVersionCode": 4,
+  "apkUrl": "https://github.com/HimaKh-lab/hima-apps/releases/download/catalog-v1.3/kataloj-elmontajat-v1.3.apk",
+  "notes": "تحديث إجباري وبلاغات للمطوّر"
+}
