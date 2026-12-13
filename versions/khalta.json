@@ -1,10 +1,10 @@
 {
   "app": "خلطة أعلاف",
   "package": "com.hima.khalta",
-  "versionName": "0.2",
-  "versionCode": 2,
-  "latestVersionCode": 2,
-  "minVersionCode": 2,
-  "apkUrl": "https://github.com/HimaKh-lab/hima-apps/releases/download/khalta-v0.2/khalta-alaaf-v0.2.apk",
-  "notes": "تحديث إجباري وبلاغات للمطوّر"
+  "versionName": "0.3",
+  "versionCode": 3,
+  "latestVersionCode": 3,
+  "minVersionCode": 3,
+  "apkUrl": "https://github.com/HimaKh-lab/hima-apps/releases/download/khalta-v0.3/khalta-alaaf-v0.3.apk",
+  "notes": "مكتبة 73 مكوّنًا + أسعار استرشادية 12-13 ديسمبر 2026"
 }
