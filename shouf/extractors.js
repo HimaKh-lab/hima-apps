@@ -7,7 +7,16 @@
  * Contract with native side:
  *   ShoufExtractor.version          -> integer
  *   ShoufExtractor.selfTest()       -> "ok:<version>" (throws on failure)
- *   ShoufExtractor.extract(url)     -> JSON string (synchronous)
+ *   ShoufExtractor.extract(url[, optsJson]) -> JSON string (synchronous)
+ *     optsJson (optional JSON string or object), YouTube only:
+ *       {excludeClients:["ANDROID 20.10.38", ...]}  skip clients by label
+ *         (or by clientName, which skips every entry with that name) —
+ *         use on download/play retry after a stream failure, passing the
+ *         previous result's clientUsed, to force a different client.
+ *       {clientIndex:n}  start the client fallback chain at index n
+ *         (0=ANDROID, 1=IOS, 2=ANDROID_VR, 3=ANDROID android-key,
+ *          4=TV embedded, 5=WEB) and fall through from there.
+ *       {verify:false}   skip stream-URL verification (default: verify).
  *   All network goes through the synchronous bridge:
  *     ShoufNative.http(method, url, headersJson, body)
  *       -> JSON string {status, finalUrl, headers:{lowercase-name:value}, body}
@@ -27,10 +36,17 @@
 var ShoufExtractor = (function () {
   'use strict';
 
-  var VERSION = 1;
+  // Lowercase name on purpose: ExtractorEngine.bundledVersion() scans the
+  // file for /version\s*[:=]\s*(\d+)/ to learn the bundled version.
+  var version = 2;
 
   var UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  // MUST match Http.UA in the native side: the downloader and the player
+  // fetch stream URLs with exactly this UA, so stream verification uses it
+  // too — a URL that verifies here is one the downloader can actually open.
+  var UA_NATIVE = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 ' +
+    '(KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36';
   var UA_MOBILE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) ' +
     'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
@@ -388,11 +404,63 @@ var ShoufExtractor = (function () {
     return videoFormats.concat(audioFormats);
   }
 
-  function extractYoutubeVideo(videoId) {
+  // A client can answer playability OK with direct URLs that googlevideo
+  // then rejects (403 — e.g. PO-token-bound ANDROID/IOS URLs on a phone IP:
+  // v2.0 extracted fine but every download failed on device). So before a
+  // client wins, probe ONE representative stream URL (the smallest format)
+  // with a 1-byte Range GET using the downloader/player UA (UA_NATIVE).
+  // Returns {verified, status, rejected}: only a definitive HTTP rejection
+  // (400/401/403/404/410) rejects the client and moves to the next one;
+  // a network error / 5xx is inconclusive and the client is accepted
+  // unverified rather than failing the whole extraction.
+  function verifyStreamUrl(formats) {
+    var pick = null;
+    for (var i = 0; i < formats.length; i++) {
+      var f = formats[i];
+      if (!f.url) continue;
+      if (!pick || (f.sizeBytes > 0 &&
+          (pick.sizeBytes <= 0 || f.sizeBytes < pick.sizeBytes))) pick = f;
+    }
+    if (!pick) return { verified: false, status: 0, rejected: true };
+    var res;
+    try {
+      res = http('GET', pick.url,
+        { 'User-Agent': UA_NATIVE, 'Range': 'bytes=0-0' }, '');
+    } catch (e) {
+      return { verified: false, status: 0, rejected: false };
+    }
+    var st = res.status || 0;
+    if (st === 200 || st === 206) return { verified: true, status: st, rejected: false };
+    if (st === 400 || st === 401 || st === 403 || st === 404 || st === 410) {
+      return { verified: false, status: st, rejected: true };
+    }
+    return { verified: false, status: st, rejected: false };
+  }
+
+  function clientExcluded(spec, excludeClients) {
+    if (!excludeClients) return false;
+    for (var i = 0; i < excludeClients.length; i++) {
+      var x = String(excludeClients[i] || '').toLowerCase();
+      if (!x) continue;
+      if (x === spec.label.toLowerCase() ||
+          x === String(spec.client.clientName).toLowerCase()) return true;
+    }
+    return false;
+  }
+
+  function extractYoutubeVideo(videoId, opts) {
+    opts = opts || {};
     var failures = [];
     var sawNetwork = false;
-    for (var i = 0; i < YT_CLIENTS.length; i++) {
+    var unverified = null; // first formats-bearing result no client verified
+    var start = parseInt(opts.clientIndex, 10);
+    if (!(start >= 0 && start < YT_CLIENTS.length)) start = 0;
+    for (var i = start; i < YT_CLIENTS.length; i++) {
       var spec = YT_CLIENTS[i];
+      if (clientExcluded(spec, opts.excludeClients)) {
+        failures.push(spec.label + ': excluded');
+        continue;
+      }
       var res;
       try {
         res = ytPlayerRequest(spec, videoId);
@@ -429,12 +497,27 @@ var ShoufExtractor = (function () {
       var thumbs = vd.thumbnail && vd.thumbnail.thumbnails;
       if (thumbs && thumbs.length) thumb = thumbs[thumbs.length - 1].url || '';
       if (!thumb) thumb = 'https://i.ytimg.com/vi/' + videoId + '/hqdefault.jpg';
-      return {
+      var result = {
         ok: true, site: 'youtube', title: vd.title || 'فيديو يوتيوب',
         durationSec: durationSec, thumbnail: thumb, isPlaylist: false,
-        items: [], formats: formats, clientUsed: spec.label
+        items: [], formats: formats, clientUsed: spec.label, clientIndex: i,
+        verified: false, verifyStatus: 0
       };
+      if (opts.verify === false) return result;
+      var v = verifyStreamUrl(formats);
+      result.verified = v.verified;
+      result.verifyStatus = v.status;
+      if (!v.rejected) return result;
+      // Stream URLs from this client are dead on this connection: keep the
+      // result as a last resort, but try the next client first.
+      failures.push(spec.label + ': stream verify HTTP ' + v.status);
+      if (!unverified) unverified = result;
     }
+    // No client verified, but at least one produced formats: return the
+    // first such result (verified:false) instead of an error — playback or
+    // a later retry with excludeClients may still succeed, and this is
+    // never worse than the pre-verification behaviour.
+    if (unverified) return unverified;
     // Classify from everything the clients said, most specific first.
     var joined = failures.join(' | ').toLowerCase();
     if (joined.indexOf('private') >= 0) return errResult('youtube', 'private', MSG.privateYt);
@@ -662,11 +745,22 @@ var ShoufExtractor = (function () {
     };
   }
 
-  function extractFacebook(url, u) {
-    var res;
-    try { res = fetchPage(url, UA_DESKTOP); }
-    catch (e) { return errResult('facebook', 'network', MSG.network); }
-    var html = res.body;
+  // Numeric video id from any Facebook URL shape, or '' when the URL only
+  // carries an opaque share code (/share/v/<code>, fb.watch/<code>) whose
+  // id is known only after the redirect lands.
+  function facebookVideoId(u) {
+    if (!u) return '';
+    if (/^\d{5,}$/.test(u.query.v || '')) return u.query.v;
+    if (/^\d{5,}$/.test(u.query.story_fbid || '')) return u.query.story_fbid;
+    var m = u.path.match(/\/(?:reel|reels|videos|watch)\/(\d{5,})(?:\/|$)/);
+    return m ? m[1] : '';
+  }
+
+  function facebookWatchUrl(id) {
+    return 'https://www.facebook.com/watch/?v=' + id;
+  }
+
+  function parseFacebookPage(html) {
     var hd = firstMatch(html, [
       /"playable_url_quality_hd"\s*:\s*"([^"]+)"/,
       /"browser_native_hd_url"\s*:\s*"([^"]+)"/,
@@ -680,17 +774,48 @@ var ShoufExtractor = (function () {
     var formats = [];
     if (hd) formats.push(pageFormat('fb-hd', 'جودة عالية HD', hd, 720));
     if (sd && sd !== hd) formats.push(pageFormat('fb-sd', 'جودة عادية SD', sd, 360));
-    if (!formats.length) {
+    return {
+      formats: formats,
+      title: metaContent(html, 'og:title') || 'فيديو فيسبوك',
+      thumbnail: metaContent(html, 'og:image')
+    };
+  }
+
+  function extractFacebook(url, u) {
+    // /reel/<id> (and /reels/, /videos/, /<page>/videos/) pages do not
+    // reliably carry the video — /reel/ answered HTTP 400 in testing while
+    // /watch/?v=<id> worked. Normalize every id-bearing shape to the watch
+    // URL before fetching. Opaque shapes (/share/v/<code>, fb.watch/<code>)
+    // are fetched as-is; the bridge follows the redirect and the landed
+    // finalUrl then reveals the id.
+    var id = facebookVideoId(u);
+    var target = id ? facebookWatchUrl(id) : url;
+    var res;
+    try { res = fetchPage(target, UA_DESKTOP); }
+    catch (e) { return errResult('facebook', 'network', MSG.network); }
+    var page = parseFacebookPage(res.body);
+    // If the fetch landed on a different video id than the input (share
+    // links, redirects), re-extract once from that id's normalized watch
+    // URL and prefer its formats.
+    var finalId = facebookVideoId(parseUrl(res.finalUrl));
+    if (finalId && finalId !== id) {
+      try {
+        var res2 = fetchPage(facebookWatchUrl(finalId), UA_DESKTOP);
+        var page2 = parseFacebookPage(res2.body);
+        if (page2.formats.length) { res = res2; page = page2; }
+      } catch (e2) { /* keep the first page's result/error below */ }
+    }
+    if (!page.formats.length) {
       if (res.status === 404) return errResult('facebook', 'notfound', MSG.notfound);
-      if (looksLikeLoginWall(html, res.finalUrl)) return errResult('facebook', 'login', MSG.loginWall);
+      if (looksLikeLoginWall(res.body, res.finalUrl)) return errResult('facebook', 'login', MSG.loginWall);
       return errResult('facebook', 'parse',
         'معرفناش نلاقي الفيديو في صفحة فيسبوك (ممكن يكون خاص أو محتاج تسجيل دخول). جرّب رابط فيديو عام.');
     }
     return {
       ok: true, site: 'facebook',
-      title: metaContent(html, 'og:title') || 'فيديو فيسبوك',
-      durationSec: 0, thumbnail: metaContent(html, 'og:image'),
-      isPlaylist: false, items: [], formats: formats
+      title: page.title,
+      durationSec: 0, thumbnail: page.thumbnail,
+      isPlaylist: false, items: [], formats: page.formats
     };
   }
 
@@ -775,7 +900,7 @@ var ShoufExtractor = (function () {
     };
   }
 
-  function extractUnknown(url, u) {
+  function extractUnknown(url, u, opts) {
     // Last resort for any other site: og:video / twitter stream meta tags.
     var res;
     try { res = fetchPage(url, UA_DESKTOP); }
@@ -784,7 +909,7 @@ var ShoufExtractor = (function () {
     var fu = parseUrl(res.finalUrl);
     if (fu && fu.href !== url) {
       var site = detectSite(fu);
-      if (site !== 'unknown' && site !== 'direct') return dispatch(site, res.finalUrl, fu);
+      if (site !== 'unknown' && site !== 'direct') return dispatch(site, res.finalUrl, fu, opts);
     }
     var og = metaContent(res.body, 'og:video') || metaContent(res.body, 'og:video:url') ||
              metaContent(res.body, 'twitter:player:stream');
@@ -829,7 +954,7 @@ var ShoufExtractor = (function () {
 
   /* ---------------- dispatch / public API -------------------------------- */
 
-  function dispatch(site, url, u) {
+  function dispatch(site, url, u, opts) {
     if (site === 'youtube') {
       var listId = youtubePlaylistId(u);
       var videoId = youtubeVideoId(u);
@@ -842,7 +967,7 @@ var ShoufExtractor = (function () {
         return errResult('youtube', 'unsupported',
           'رابط يوتيوب ده مش رابط فيديو أو قائمة تشغيل. انسخ رابط الفيديو نفسه وحاول تاني.');
       }
-      var r = extractYoutubeVideo(videoId);
+      var r = extractYoutubeVideo(videoId, opts);
       if (r.ok && listId) r.playlistId = listId; // watch?v=..&list=.. : video first
       return r;
     }
@@ -851,17 +976,21 @@ var ShoufExtractor = (function () {
     if (site === 'instagram') return extractInstagram(url, u);
     if (site === 'x') return extractX(url, u);
     if (site === 'direct') return extractDirect(url, u);
-    return extractUnknown(url, u);
+    return extractUnknown(url, u, opts);
   }
 
-  function extract(url) {
+  // opts: optional object or JSON string (see header contract).
+  function extract(url, opts) {
     var result;
     try {
+      if (typeof opts === 'string') {
+        try { opts = opts ? JSON.parse(opts) : null; } catch (e0) { opts = null; }
+      }
       var u = parseUrl(url);
       if (!u) {
         result = errResult('unknown', 'unsupported', MSG.badUrl);
       } else {
-        result = dispatch(detectSite(u), u.href, u);
+        result = dispatch(detectSite(u), u.href, u, opts || null);
       }
     } catch (e) {
       var msg = String(e && e.message || e);
@@ -883,15 +1012,24 @@ var ShoufExtractor = (function () {
       youtubeVideoId(parseUrl('https://youtu.be/dQw4w9WgXcQ?t=3')) === 'dQw4w9WgXcQ',
       youtubeVideoId(parseUrl('https://www.youtube.com/shorts/dQw4w9WgXcQ')) === 'dQw4w9WgXcQ',
       detectSite(parseUrl('https://example.com/a.mp4')) === 'direct',
-      extractJsonObject('x={"a":{"b":"}"}};', 0).a.b === '}'
+      extractJsonObject('x={"a":{"b":"}"}};', 0).a.b === '}',
+      facebookVideoId(parseUrl('https://www.facebook.com/reel/2291497711462569/')) === '2291497711462569',
+      facebookVideoId(parseUrl('https://www.facebook.com/watch/?v=2291497711462569')) === '2291497711462569',
+      facebookVideoId(parseUrl('https://www.facebook.com/SomePage/videos/2291497711462569/')) === '2291497711462569',
+      facebookVideoId(parseUrl('https://www.facebook.com/share/v/AbC123xYz/')) === '',
+      facebookVideoId(parseUrl('https://fb.watch/AbC123xYz/')) === '',
+      facebookWatchUrl('12345') === 'https://www.facebook.com/watch/?v=12345',
+      clientExcluded(YT_CLIENTS[0], ['ANDROID 20.10.38']) === true,
+      clientExcluded(YT_CLIENTS[1], ['ANDROID 20.10.38']) === false,
+      clientExcluded(YT_CLIENTS[3], ['ANDROID']) === true
     ];
     for (var i = 0; i < checks.length; i++) {
       if (!checks[i]) throw new Error('selfTest failed at check ' + i);
     }
-    return 'ok:' + VERSION;
+    return 'ok:' + version;
   }
 
-  return { version: VERSION, selfTest: selfTest, extract: extract };
+  return { version: version, selfTest: selfTest, extract: extract };
 })();
 
 if (typeof module !== 'undefined' && module.exports) {
