@@ -26,7 +26,9 @@
  *   {ok:true, site, title, durationSec, thumbnail, isPlaylist,
  *    items:[{url,title,durationSec,thumbnail}],            // playlist only
  *    formats:[{id,label,height,width,bitrate,sizeBytes,sizeEstimated,
- *              mime,kind,url,audioUrl,audioMime,muxable}]}
+ *              mime,kind,url,muxable}]  (+audioUrl,audioMime only when
+ *              muxable; absent fields are OMITTED, never null — Android
+ *              org.json optString turns JSON null into the string "null")
  *   kind: "progressive" (muxed, ready) | "video" (video-only, pair audioUrl)
  *         | "audio" | "direct" (plain file link)
  * Result JSON (failure):
@@ -38,7 +40,7 @@ var ShoufExtractor = (function () {
 
   // Lowercase name on purpose: ExtractorEngine.bundledVersion() scans the
   // file for /version\s*[:=]\s*(\d+)/ to learn the bundled version.
-  var version = 2;
+  var version = 3;
 
   var UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -320,7 +322,7 @@ var ShoufExtractor = (function () {
         height: f.height || 0, width: f.width || 0, bitrate: f.bitrate || 0,
         sizeBytes: ps.bytes, sizeEstimated: ps.estimated,
         mime: mime.split(';')[0], kind: 'progressive', url: f.url,
-        audioUrl: null, audioMime: null, muxable: false
+        muxable: false
       });
     }
     var adap = sd.adaptiveFormats || [];
@@ -352,7 +354,7 @@ var ShoufExtractor = (function () {
         height: h, width: f.width || 0, bitrate: f.bitrate || 0,
         sizeBytes: vs.bytes, sizeEstimated: vs.estimated,
         mime: mime.split(';')[0], kind: 'video', url: f.url,
-        audioUrl: null, audioMime: null, muxable: false,
+        muxable: false,
         videoSizeBytes: vs.bytes, audioSizeBytes: 0
       };
       if (bestAac) {
@@ -391,7 +393,7 @@ var ShoufExtractor = (function () {
         height: 0, width: 0, bitrate: f.bitrate || 0,
         sizeBytes: sz.bytes, sizeEstimated: sz.estimated,
         mime: mime.split(';')[0], kind: 'audio', url: f.url,
-        audioUrl: null, audioMime: null, muxable: false
+        muxable: false
       });
     }
     var videoFormats = progressive.concat(adaptiveVideo);
@@ -704,7 +706,7 @@ var ShoufExtractor = (function () {
     return {
       id: id, label: label, height: height || 0, width: 0, bitrate: 0,
       sizeBytes: 0, sizeEstimated: true, mime: 'video/mp4', kind: 'progressive',
-      url: url, audioUrl: null, audioMime: null, muxable: false
+      url: url, muxable: false
     };
   }
 
@@ -947,9 +949,43 @@ var ShoufExtractor = (function () {
         id: 'direct-1', label: 'الملف المباشر (' + ext.toUpperCase() + ')',
         height: 0, width: 0, bitrate: 0, sizeBytes: size, sizeEstimated: !size,
         mime: mime, kind: 'direct', url: url,
-        audioUrl: null, audioMime: null, muxable: false
+        muxable: false
       }]
     };
+  }
+
+  /* ---------------- result sanitizing ------------------------------------ */
+
+  // Defense in depth: strip every null/undefined-valued key (and any
+  // null/undefined array element) from a result before it is serialized.
+  // The native side reads fields with org.json optString, which turns a
+  // JSON null into the literal string "null" — v2 emitted
+  // audioUrl:null/audioMime:null on progressive formats, the player then
+  // built a media source from "null", and all streaming failed on device.
+  // Constructors now omit those fields; this guarantees no future field
+  // (thumbnail/title/clientUsed/headers/...) can reintroduce the bug.
+  function cleanResult(value) {
+    var i, key, out;
+    if (Object.prototype.toString.call(value) === '[object Array]') {
+      out = [];
+      for (i = 0; i < value.length; i++) {
+        if (value[i] !== null && typeof value[i] !== 'undefined') {
+          out.push(cleanResult(value[i]));
+        }
+      }
+      return out;
+    }
+    if (value && typeof value === 'object') {
+      out = {};
+      for (key in value) {
+        if (Object.prototype.hasOwnProperty.call(value, key) &&
+            value[key] !== null && typeof value[key] !== 'undefined') {
+          out[key] = cleanResult(value[key]);
+        }
+      }
+      return out;
+    }
+    return value;
   }
 
   /* ---------------- dispatch / public API -------------------------------- */
@@ -1000,7 +1036,7 @@ var ShoufExtractor = (function () {
         result = errResult('unknown', 'parse', MSG.parse);
       }
     }
-    return JSON.stringify(result);
+    return JSON.stringify(cleanResult(result));
   }
 
   function selfTest() {
@@ -1021,7 +1057,18 @@ var ShoufExtractor = (function () {
       facebookWatchUrl('12345') === 'https://www.facebook.com/watch/?v=12345',
       clientExcluded(YT_CLIENTS[0], ['ANDROID 20.10.38']) === true,
       clientExcluded(YT_CLIENTS[1], ['ANDROID 20.10.38']) === false,
-      clientExcluded(YT_CLIENTS[3], ['ANDROID']) === true
+      clientExcluded(YT_CLIENTS[3], ['ANDROID']) === true,
+      (function () {
+        var c = cleanResult({ a: null, b: undefined, c: { d: null, e: 1 },
+                              f: [null, { g: null, h: 2 }] });
+        return !('a' in c) && !('b' in c) && !('d' in c.c) && c.c.e === 1 &&
+               c.f.length === 1 && !('g' in c.f[0]) && c.f[0].h === 2 &&
+               JSON.stringify(c).indexOf('null') < 0;
+      })(),
+      (function () {
+        var pf = pageFormat('t', 't', 'https://example.com/v.mp4', 360);
+        return !('audioUrl' in pf) && !('audioMime' in pf) && pf.muxable === false;
+      })()
     ];
     for (var i = 0; i < checks.length; i++) {
       if (!checks[i]) throw new Error('selfTest failed at check ' + i);
