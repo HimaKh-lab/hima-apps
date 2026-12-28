@@ -40,7 +40,7 @@ var ShoufExtractor = (function () {
 
   // Lowercase name on purpose: ExtractorEngine.bundledVersion() scans the
   // file for /version\s*[:=]\s*(\d+)/ to learn the bundled version.
-  var version = 3;
+  var version = 4;
 
   var UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -410,7 +410,12 @@ var ShoufExtractor = (function () {
   // then rejects (403 — e.g. PO-token-bound ANDROID/IOS URLs on a phone IP:
   // v2.0 extracted fine but every download failed on device). So before a
   // client wins, probe ONE representative stream URL (the smallest format)
-  // with a 1-byte Range GET using the downloader/player UA (UA_NATIVE).
+  // with a real bounded Range GET (bytes=0-1048575, like the player's first
+  // chunk) using the exact UA the player/downloader send (UA_NATIVE ==
+  // Http.UA mobile Chrome). v2.2 lesson: a 1-byte probe passed (206) while
+  // the player, sending a different UA, got 403 on every format — the probe
+  // must mimic the real request or it proves nothing. Only the status is
+  // read; the native bridge caps how much body it pulls.
   // Returns {verified, status, rejected}: only a definitive HTTP rejection
   // (400/401/403/404/410) rejects the client and moves to the next one;
   // a network error / 5xx is inconclusive and the client is accepted
@@ -427,7 +432,7 @@ var ShoufExtractor = (function () {
     var res;
     try {
       res = http('GET', pick.url,
-        { 'User-Agent': UA_NATIVE, 'Range': 'bytes=0-0' }, '');
+        { 'User-Agent': UA_NATIVE, 'Range': 'bytes=0-1048575' }, '');
     } catch (e) {
       return { verified: false, status: 0, rejected: false };
     }
@@ -453,6 +458,7 @@ var ShoufExtractor = (function () {
   function extractYoutubeVideo(videoId, opts) {
     opts = opts || {};
     var failures = [];
+    var probeLog = []; // per-client probe outcome for diagnostics (no URLs)
     var sawNetwork = false;
     var unverified = null; // first formats-bearing result no client verified
     var start = parseInt(opts.clientIndex, 10);
@@ -505,10 +511,13 @@ var ShoufExtractor = (function () {
         items: [], formats: formats, clientUsed: spec.label, clientIndex: i,
         verified: false, verifyStatus: 0
       };
+      result.probeLog = probeLog;
       if (opts.verify === false) return result;
       var v = verifyStreamUrl(formats);
       result.verified = v.verified;
       result.verifyStatus = v.status;
+      probeLog.push({ client: spec.label, status: v.status,
+                      verified: v.verified });
       if (!v.rejected) return result;
       // Stream URLs from this client are dead on this connection: keep the
       // result as a last resort, but try the next client first.
